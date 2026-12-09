@@ -1,0 +1,157 @@
+
+name: Build mihomo Multi-MRS
+
+permissions:
+  contents: write
+
+on:
+  workflow_dispatch:
+    inputs:
+      mihomo_version:
+        description: 'mihomo'
+        required: true
+        default: 'latest'
+        type: string
+      output_dir:
+        description: 'Output directory'
+        required: true
+        default: 'lib'
+        type: string
+
+  schedule:
+    - cron: '0 22 * * *'
+
+concurrency:
+  group: build-mihomo-mrs
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Prepare variables
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          VERSION="${{ inputs.mihomo_version }}"
+          OUTPUT="${{ inputs.output_dir }}"
+
+          VERSION="${VERSION:-latest}"
+          OUTPUT="${OUTPUT:-lib}"
+
+          # Prevent invalid output paths
+          if [[ "$OUTPUT" == /* || "$OUTPUT" == *".."* ]]; then
+            echo "Invalid output directory: $OUTPUT"
+            exit 1
+          fi
+
+          echo "MIHOMO_VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "OUTPUT_DIR=$OUTPUT" >> "$GITHUB_ENV"
+
+      - name: Setup mihomo
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          mkdir -p "$HOME/.local/bin"
+
+          if [[ "$MIHOMO_VERSION" == "latest" ]]; then
+            API="https://api.github.com/repos/MetaCubeX/mihomo/releases/latest"
+
+            DOWNLOAD_URL=$(curl -fsSL "$API" | python3 -c '
+          import json, sys
+          data = json.load(sys.stdin)
+          assets = data.get("assets", [])
+          matches = [
+              a["browser_download_url"] for a in assets
+              if "mihomo-linux-amd64-compatible-" in a["name"]
+              and a["name"].endswith(".gz")
+          ]
+          if not matches:
+              sys.exit("No compatible Linux AMD64 asset found")
+          print(matches[0])
+          ')
+          else
+            VERSION="${MIHOMO_VERSION#v}"
+            DOWNLOAD_URL="https://github.com/MetaCubeX/mihomo/releases/download/v${VERSION}/mihomo-linux-amd64-compatible-v${VERSION}.gz"
+          fi
+
+          echo "Downloading: $DOWNLOAD_URL"
+
+          curl -fL --retry 3 "$DOWNLOAD_URL" -o mihomo.gz
+
+          gzip -t mihomo.gz
+          gzip -dc mihomo.gz > "$HOME/.local/bin/mihomo"
+
+          chmod +x "$HOME/.local/bin/mihomo"
+
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+          mihomo -v
+
+      - name: Compile rule-sets
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          mkdir -p "$OUTPUT_DIR"
+
+          RULES=(
+            "Multir|https://raw.githubusercontent.com/Tkocean/Lyra/main/lib/Multir.yaml"
+            "Multid|https://raw.githubusercontent.com/Tkocean/Lyra/main/lib/Multid.yaml"
+          )
+
+          for ITEM in "${RULES[@]}"; do
+            NAME="${ITEM%%|*}"
+            URL="${ITEM#*|}"
+
+            SOURCE="$OUTPUT_DIR/temp_${NAME}.yaml"
+            TARGET="$OUTPUT_DIR/${NAME}.mrs"
+
+            echo "================================"
+            echo "Compiling $NAME"
+            echo "Source: $URL"
+            echo "Target: $TARGET"
+
+            curl -fsSL --retry 3 "$URL" -o "$SOURCE"
+
+            if [[ ! -s "$SOURCE" ]]; then
+              echo "Source YAML is empty: $SOURCE"
+              exit 1
+            fi
+
+            mihomo convert-ruleset domain yaml "$SOURCE" "$TARGET"
+
+            if [[ ! -s "$TARGET" ]]; then
+              echo "Compilation failed: $TARGET"
+              exit 1
+            fi
+
+            rm -f "$SOURCE"
+
+            echo "Successfully compiled $TARGET"
+          done
+
+      - name: Commit result
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add -- "$OUTPUT_DIR/Multir.mrs" "$OUTPUT_DIR/Multid.mrs"
+
+          if git diff --cached --quiet; then
+            echo "No changes detected."
+          else
+            git commit -m "build: update multi rule-sets"
+            git push origin "HEAD:${GITHUB_REF_NAME}"
+          fi

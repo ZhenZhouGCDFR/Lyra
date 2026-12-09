@@ -1,0 +1,9 @@
+payload:
+  - DOMAIN,app.crisp.chat
+  - DOMAIN,app.relay.crisp.chat
+  - DOMAIN,image.crisp.chat
+  - DOMAIN-SUFFIX,crisp.chat
+  - DOMAIN-KEYWORD,crisp
+
+  - DOMAIN,emby.bangumi.ca
+  - DOMAIN-KEYWORD,emby
